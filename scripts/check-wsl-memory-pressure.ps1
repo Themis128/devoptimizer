@@ -13,6 +13,30 @@
 # the wedge precondition that killed Devin sessions on 2026-10-02.
 # Host-side guard: if the WSL VM is not running, log and exit WITHOUT invoking
 # wsl.exe (invoking it would wake the VM every run).
+# Elevated-once lane first (2026-12-02): one-shot admin work must not be
+# blocked by unrelated maintenance probes that can wedge during heavy AV scans.
+# Lane logging must be initialized before the lane block; moving the lane
+# first exposed the previous late initialization as a lane-consumption bug.
+$logFile = 'D:\DevOptimizer\logs\wsl-memory-pressure.log'
+# Elevated-once lane: drop a .ps1 into D:\DevOptimizer\elevated-once\ and it
+# runs here (elevated, headless) on the next pass, then is deleted. For
+# one-shot admin changes unelevated shells cannot do (e.g. IP forwarding).
+# Trigger immediately: schtasks /run /tn '\DevOptimizer\WSL-Memory-Watchdog'
+try {
+    $onceDir = 'D:\DevOptimizer\elevated-once'
+    if (Test-Path $onceDir) {
+        Get-ChildItem $onceDir -Filter *.ps1 -File | ForEach-Object {
+            try {
+                & $_.FullName
+                Add-Content -Path $logFile -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') elevated-once ran $($_.Name)"
+            } catch {
+                Add-Content -Path $logFile -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') elevated-once FAILED $($_.Name): $($_.Exception.Message)"
+            }
+            Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue
+        }
+    }
+} catch {}
+
 # --- sshd ensure (2026-11-07): omv watchdog remediation ssh-hop needs Windows sshd ---
 # 2026-11-14: upgraded to delegate repair to sshd-repair.ps1 (this task runs
 # elevated every 30 min, so it is the bootstrap lane for ACL repair, SCM
@@ -130,7 +154,6 @@ try {
 
 $ErrorActionPreference = 'SilentlyContinue'
 $stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
-$logFile = 'D:\DevOptimizer\logs\wsl-memory-pressure.log'
 
 $vm = Get-Process vmmemWSL -ErrorAction SilentlyContinue
 if (-not $vm) {
@@ -278,21 +301,3 @@ try {
     Add-Content -Path $logFile -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') rewrap piggyback failed: $($_.Exception.Message)"
 }
 
-# Elevated-once lane: drop a .ps1 into D:\DevOptimizer\elevated-once\ and it
-# runs here (elevated, headless) on the next pass, then is deleted. For
-# one-shot admin changes unelevated shells cannot do (e.g. IP forwarding).
-# Trigger immediately: schtasks /run /tn '\DevOptimizer\WSL-Memory-Watchdog'
-try {
-    $onceDir = 'D:\DevOptimizer\elevated-once'
-    if (Test-Path $onceDir) {
-        Get-ChildItem $onceDir -Filter *.ps1 -File | ForEach-Object {
-            try {
-                & $_.FullName
-                Add-Content -Path $logFile -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') elevated-once ran $($_.Name)"
-            } catch {
-                Add-Content -Path $logFile -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') elevated-once FAILED $($_.Name): $($_.Exception.Message)"
-            }
-            Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue
-        }
-    }
-} catch {}
