@@ -66,6 +66,7 @@
   "overrides": {
     "@nuxt/devtools-kit@1.7.0": {
       "@nuxt/schema": "^4.6.4"
-    }
+    },
+    "tar": "^8.0.2"
   }
 }
