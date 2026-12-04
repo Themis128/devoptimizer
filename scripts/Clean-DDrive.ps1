@@ -111,7 +111,8 @@ foreach ($path in $Targets.Keys) {
     $lastWrite = Get-FolderLastWrite $path
     $isStale = $lastWrite -lt $cutoff
 
-    Write-Log "CHECK: $path ($sizeGB GB) - LastWrite: $lastWrite - Stale: $isStale - $desc" -Color (if ($isStale) { 'Yellow' } else { 'Green' })
+    $color = if ($isStale) { 'Yellow' } else { 'Green' }
+    Write-Log "CHECK: $path ($sizeGB GB) - LastWrite: $lastWrite - Stale: $isStale - $desc" -Color $color
 
     if ($isStale -and $sizeGB -gt 0) {
         if ($DryRun) {
@@ -146,7 +147,8 @@ if ($nuxtSubs.Count -gt 0) {
         $subSizeGB = Get-FolderSize $subPath
         $isStale = $subLastWrite -lt $cutoff
 
-        Write-Log "CHECK: $subName ($subSizeGB GB) - LastWrite: $subLastWrite - Stale: $isStale" -Color (if ($isStale) { 'Yellow' } else { 'Green' })
+        $color = if ($isStale) { 'Yellow' } else { 'Green' }
+        Write-Log "CHECK: $subName ($subSizeGB GB) - LastWrite: $subLastWrite - Stale: $isStale" -Color $color
 
         if ($isStale -and $subSizeGB -gt 0) {
             $nuxtStale += @{ Path = $subPath; Name = $subName; SizeGB = $subSizeGB; LastWrite = $subLastWrite }

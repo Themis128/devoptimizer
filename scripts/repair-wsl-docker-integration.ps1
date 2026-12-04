@@ -15,7 +15,9 @@
          -> repairs with 'wsl -u root chown -R <user>:<user> ~'
       3. /var/run/docker.sock exists in Ubuntu-24.04 and the docker CLI can
          reach the engine -> if missing while Docker Desktop is running,
-         restarts Docker Desktop (quit + relaunch) and re-verifies
+         restarts Docker Desktop (quit + relaunch) and re-verifies, but only
+         when the engine is also unreachable from Windows (docker.exe info).
+         A WSL-only failure (engine up from Windows) is logged as degraded.
 
     All commands run as direct argv (no bash -c) to avoid PS->wsl quoting
     issues. All actions logged to logs\wsl-repair.log. -DryRun reports only.
@@ -66,6 +68,33 @@ function WslArgs {
     $outTxt = $proc.StandardOutput.ReadToEnd() + $proc.StandardError.ReadToEnd()
     if (-not $proc.WaitForExit(60000)) { try { $proc.Kill() } catch {}; return @{ Code = -1; Out = $outTxt.Trim() } }
     return @{ Code = $proc.ExitCode; Out = $outTxt.Trim() }
+}
+
+function DockerExeProbe {
+    # Engine probe from the Windows side via Docker Desktop's own docker.exe
+    # (PATH-independent, no wsl.exe hop). Fails closed: Ok only on exit 0 + x.y.
+    # 2026-12-04: the WSL probe timed out twice under VM memory pressure while
+    # the engine was healthy, and the restart bounce crash-recovered
+    # social-postgres twice. Both DD kill paths ask this first.
+    $exe = Join-Path $env:LOCALAPPDATA 'Programs\DockerDesktop\resources\bin\docker.exe'
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { return @{ Ok = $false; Out = 'docker.exe not found' } }
+    $psi = [System.Diagnostics.ProcessStartInfo]::new($exe)
+    [void]$psi.ArgumentList.Add('info')
+    [void]$psi.ArgumentList.Add('--format')
+    [void]$psi.ArgumentList.Add('{{.ServerVersion}}')
+    $psi.CreateNoWindow = $true; $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    try { $proc = [System.Diagnostics.Process]::Start($psi) } catch { return @{ Ok = $false; Out = "spawn failed: $($_.Exception.Message)" } }
+    # Async reads: a sync ReadToEnd() only returns at EOF, so a hung docker.exe
+    # would sit on it forever and never reach the 20s cap below.
+    $outT = $proc.StandardOutput.ReadToEndAsync(); $errT = $proc.StandardError.ReadToEndAsync()
+    if (-not $proc.WaitForExit(20000)) {
+        try { $proc.Kill() } catch { }
+        return @{ Ok = $false; Out = 'docker.exe info timed out after 20s' }
+    }
+    $outTxt = ($outT.Result + $errT.Result).Trim()
+    $ok = ($proc.ExitCode -eq 0 -and $outTxt -match '^\d+\.\d+')
+    return @{ Ok = $ok; Out = $outTxt }
 }
 
 Log "=== WSL repair check (dryRun=$DryRun) ==="
@@ -144,6 +173,7 @@ if ($mkdirTest.Code -ne 0 -or $foreignN -gt 0) {
 # --- 3. docker.sock + engine reachability ---
 $sock = WslArgs @('test', '-S', '/var/run/docker.sock')
 $engineOk = $false
+$winOk = $false   # engine answered from Windows (DockerExeProbe) despite the WSL failure
 $engVer = ''
 if ($sock.Code -eq 0) {
     $eng = WslArgs @('timeout', '8', 'docker', 'info', '--format', '{{.ServerVersion}}')
@@ -167,7 +197,18 @@ if ($sock.Code -ne 0 -or -not $engineOk) {
     }
 }
 if ($sock.Code -ne 0 -or -not $engineOk) {
-    Log ("[docker] BROKEN sock={0} engine={1}({2}) dockerDesktopRunning={3}" -f ($sock.Code -eq 0), $engineOk, $engVer, $ddRunning)
+    # 2026-12-04: last word before a DD restart belongs to the engine itself,
+    # probed from Windows. If it answers, only the WSL integration path is
+    # degraded - log it and fall through to 3a/3b, never restart on it.
+    $winProbe = DockerExeProbe
+    if ($winProbe.Ok) {
+        $winOk = $true
+        $engVer = $winProbe.Out
+        Log "[docker] WSL probe failed but engine reachable from Windows (ver=$engVer) - integration path degraded, NOT restarting Docker Desktop"
+    }
+}
+if (($sock.Code -ne 0 -or -not $engineOk) -and -not $winOk) {
+    Log ("[docker] BROKEN sock={0} engine={1}({2}) dockerDesktopRunning={3} win={4}" -f ($sock.Code -eq 0), $engineOk, $engVer, $ddRunning, ($winProbe.Out -replace '\s+', ' '))
     if (-not $DryRun) {
         if ($ddRunning) {
             Log '[docker] restarting Docker Desktop'
@@ -190,54 +231,62 @@ if ($sock.Code -ne 0 -or -not $engineOk) {
             # wedged the fix is wsl --shutdown (exit-gate heal), not this.
             # Once/day stamp: repeated DD stop/start churns every container.
             if (-not ($eng.Code -eq 0 -and $eng.Out -match '^\d+\.\d+')) {
-                $chan = WslArgs @('echo', '__WSL_OK__')
-                if (-not $settingsPath) { $settingsPath = "$env:APPDATA\Docker\settings-store.json" }
-                $rstStamp = Join-Path $Root 'logs\.dd-integration-reset'
-                $rstToday = (Test-Path $rstStamp) -and ((Get-Content $rstStamp -Raw).Trim() -eq (Get-Date -Format 'yyyy-MM-dd'))
-                if (-not $rstToday) {
-                    if ($chan.Out -match '__WSL_OK__') {
-                        Log '[docker] engine dead after DD restart - running scripted #13426 integration reset'
-                        Get-Process -Name 'Docker Desktop' -ErrorAction SilentlyContinue | Stop-Process -Force
-                        Start-Sleep -Seconds 5
-                        try {
-                            $st = Get-Content $settingsPath -Raw -ErrorAction Stop | ConvertFrom-Json
-                            # 2026-11-25: write the final state directly — the key with ONLY the
-                            # target distro. Never write @(): PS5.1 serializes empty arrays as null,
-                            # and DD panics on startup parsing it. Single-element arrays serialize
-                            # correctly as ["distro"] (verified). Key ABSENCE is also dangerous:
-                            # DD regenerates it as null on shutdown (observed 2026-11-25).
-                            if (-not $st.PSObject.Properties['IntegratedWslDistros']) {
-                                $st | Add-Member -MemberType NoteProperty -Name IntegratedWslDistros -Value @($Distro)
-                            } else {
-                                $st.IntegratedWslDistros = @($Distro)
-                            }
-                            $st | ConvertTo-Json -Depth 20 | Set-Content $settingsPath -Encoding UTF8
-                            # DD 4.98+ schema: key absent - the DD restart below
-                            # IS the reset (integration rides the default-distro
-                            # default; verified 2026-11-14 engine reachable with
-                            # the key gone).
-                        } catch { Log "[integration] settings reset failed: $($_.Exception.Message)" }
-                        Start-Process "$env:LOCALAPPDATA\Programs\DockerDesktop\Docker Desktop.exe"
-                        $deadline = (Get-Date).AddMinutes(4)
-                        do {
-                            Start-Sleep -Seconds 10
-                            $eng = WslArgs @('timeout', '8', 'docker', 'info', '--format', '{{.ServerVersion}}')
-                        } while (-not ($eng.Code -eq 0 -and $eng.Out -match '^\d+\.\d+') -and (Get-Date) -lt $deadline)
-                        Log ("[docker] post-reset engineOk={0} ver={1}" -f ($eng.Code -eq 0 -and $eng.Out -match '^\d+\.\d+'), $eng.Out)
-                        if ($eng.Code -eq 0 -and $eng.Out -match '^\d+\.\d+') {
+                # 2026-12-04: engine answering from Windows right after the
+                # restart means the WSL path is merely not republished yet - the
+                # #13426 reset would stop/start DD a second time for nothing.
+                $winProbe = DockerExeProbe
+                if ($winProbe.Ok) {
+                    Log "[docker] engine up from Windows (ver=$($winProbe.Out)) after restart - WSL path not republished yet, skipping integration reset"
+                } else {
+                    $chan = WslArgs @('echo', '__WSL_OK__')
+                    if (-not $settingsPath) { $settingsPath = "$env:APPDATA\Docker\settings-store.json" }
+                    $rstStamp = Join-Path $Root 'logs\.dd-integration-reset'
+                    $rstToday = (Test-Path $rstStamp) -and ((Get-Content $rstStamp -Raw).Trim() -eq (Get-Date -Format 'yyyy-MM-dd'))
+                    if (-not $rstToday) {
+                        if ($chan.Out -match '__WSL_OK__') {
+                            Log '[docker] engine dead after DD restart - running scripted #13426 integration reset'
+                            Get-Process -Name 'Docker Desktop' -ErrorAction SilentlyContinue | Stop-Process -Force
+                            Start-Sleep -Seconds 5
                             try {
                                 $st = Get-Content $settingsPath -Raw -ErrorAction Stop | ConvertFrom-Json
-                                if ($st.PSObject.Properties['IntegratedWslDistros'] -and
-                                    @($st.IntegratedWslDistros) -notcontains $Distro) {
-                                    $st.IntegratedWslDistros = @($st.IntegratedWslDistros | Where-Object { $_ }) + @($Distro)
-                                    $st | ConvertTo-Json -Depth 20 | Set-Content $settingsPath -Encoding UTF8
-                                    Log "[integration] re-added $Distro post-reset (DD re-pushes proxy)"
+                                # 2026-11-25: write the final state directly — the key with ONLY the
+                                # target distro. Never write @(): PS5.1 serializes empty arrays as null,
+                                # and DD panics on startup parsing it. Single-element arrays serialize
+                                # correctly as ["distro"] (verified). Key ABSENCE is also dangerous:
+                                # DD regenerates it as null on shutdown (observed 2026-11-25).
+                                if (-not $st.PSObject.Properties['IntegratedWslDistros']) {
+                                    $st | Add-Member -MemberType NoteProperty -Name IntegratedWslDistros -Value @($Distro)
+                                } else {
+                                    $st.IntegratedWslDistros = @($Distro)
                                 }
-                            } catch { Log "[integration] re-add failed: $($_.Exception.Message)" }
+                                $st | ConvertTo-Json -Depth 20 | Set-Content $settingsPath -Encoding UTF8
+                                # DD 4.98+ schema: key absent - the DD restart below
+                                # IS the reset (integration rides the default-distro
+                                # default; verified 2026-11-14 engine reachable with
+                                # the key gone).
+                            } catch { Log "[integration] settings reset failed: $($_.Exception.Message)" }
+                            Start-Process "$env:LOCALAPPDATA\Programs\DockerDesktop\Docker Desktop.exe"
+                            $deadline = (Get-Date).AddMinutes(4)
+                            do {
+                                Start-Sleep -Seconds 10
+                                $eng = WslArgs @('timeout', '8', 'docker', 'info', '--format', '{{.ServerVersion}}')
+                            } while (-not ($eng.Code -eq 0 -and $eng.Out -match '^\d+\.\d+') -and (Get-Date) -lt $deadline)
+                            Log ("[docker] post-reset engineOk={0} ver={1}" -f ($eng.Code -eq 0 -and $eng.Out -match '^\d+\.\d+'), $eng.Out)
+                            if ($eng.Code -eq 0 -and $eng.Out -match '^\d+\.\d+') {
+                                try {
+                                    $st = Get-Content $settingsPath -Raw -ErrorAction Stop | ConvertFrom-Json
+                                    if ($st.PSObject.Properties['IntegratedWslDistros'] -and
+                                        @($st.IntegratedWslDistros) -notcontains $Distro) {
+                                        $st.IntegratedWslDistros = @($st.IntegratedWslDistros | Where-Object { $_ }) + @($Distro)
+                                        $st | ConvertTo-Json -Depth 20 | Set-Content $settingsPath -Encoding UTF8
+                                        Log "[integration] re-added $Distro post-reset (DD re-pushes proxy)"
+                                    }
+                                } catch { Log "[integration] re-add failed: $($_.Exception.Message)" }
+                            }
+                            Set-Content -Path $rstStamp -Value (Get-Date -Format 'yyyy-MM-dd')
+                        } else {
+                            Log '[docker] integration reset skipped - wsl exec channel dead (vsock wedge class; exit-gate heal owns it)'
                         }
-                        Set-Content -Path $rstStamp -Value (Get-Date -Format 'yyyy-MM-dd')
-                    } else {
-                        Log '[docker] integration reset skipped - wsl exec channel dead (vsock wedge class; exit-gate heal owns it)'
                     }
                 }
             }
@@ -246,7 +295,11 @@ if ($sock.Code -ne 0 -or -not $engineOk) {
         }
     }
 } else {
-    Log "[docker] OK (engine $engVer reachable)"
+    if ($winOk) {
+        Log "[docker] DEGRADED (engine $engVer reachable from Windows, WSL path down)"
+    } else {
+        Log "[docker] OK (engine $engVer reachable)"
+    }
 
     # --- 3a. dd-user-distro-proxy (fs bridge for \\wsl.localhost bind-mounts) ---
     # When the distro proxy exits, docker.sock + shared-sockets can still be
@@ -277,7 +330,8 @@ if ($sock.Code -ne 0 -or -not $engineOk) {
     # Ubuntu-side iso is back; otherwise log and let the next pass retry.
     $swName = 'stack-watchers'
     $swRunning = WslArgs @('docker','inspect','-f','{{.State.Running}}',$swName)
-    if ($swRunning.Out.Trim() -eq 'true') {
+    # 2026-12-04: cli-mount repair skipped while the WSL engine path is degraded - a failed docker exec must not trigger a needless recreate.
+    if ($swRunning.Out.Trim() -eq 'true' -and $engineOk) {
         $mountOk = WslArgs @('docker','exec',$swName,'test','-f','/usr/bin/docker')
         if ($mountOk.Code -ne 0) {
             $iso = WslArgs @('grep','-qs','cli-tools.*iso9660','/proc/mounts')

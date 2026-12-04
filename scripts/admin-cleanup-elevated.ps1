@@ -67,6 +67,23 @@ if (Test-Path $dockerBackend) {
     }
 }
 
+# 0b. Pagefile ceiling repair (2026-12-04) — commit-limit exhaustion at 93%
+# caused Docker Desktop ERROR_NO_SYSTEM_RESOURCES crashes. WMI rejects direct
+# resize ("Value out of range"), so write the registry lane directly.
+# Ceiling becomes 16-48GB (~78GB commit limit). Idempotent; applies on reboot.
+try {
+  $mmKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management'
+  $cur = (Get-ItemProperty -Path $mmKey -Name PagingFiles -ErrorAction Stop).PagingFiles
+  if ($cur -notmatch '16384 49152') {
+    Set-ItemProperty -Path $mmKey -Name PagingFiles -Value @('C:\pagefile.sys 16384 49152') -ErrorAction Stop
+    Write-Host "[0b] Pagefile ceiling raised to 16-48GB via registry (applies on reboot)" -ForegroundColor Green
+  } else {
+    Write-Host "[0b] Pagefile ceiling already correct" -ForegroundColor DarkGray
+  }
+} catch {
+  Write-Host "[0b] Pagefile repair failed: $($_.Exception.Message)" -ForegroundColor Yellow
+}
+
 # 1. DISM Component Store Cleanup
 Write-Host "--- [1] DISM Component Store Cleanup ---" -ForegroundColor Cyan
 Write-Host "Running: Dism /Online /Cleanup-Image /StartComponentCleanup"

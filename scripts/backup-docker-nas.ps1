@@ -192,7 +192,12 @@ foreach ($vol in (docker volume ls -q 2>$null)) {
     elseif (Test-Path $out) { Log ("volume {0}: empty (ok)" -f $vol) }
     else { NoteFail ("volume tar failed: {0}" -f $vol) }
 }
-Log ("volumes tarred: {0} of {1}" -f $tarred, (docker volume ls -q 2>$null | Measure-Object).Count)
+$volTotal = (docker volume ls -q 2>$null | Measure-Object).Count
+Log ("volumes tarred: {0} of {1}" -f $tarred, $volTotal)
+# 2026-12-01: engine half-up (volumes listed, container tars all fail) produced
+# "0 of 49" with only per-volume NoteFails buried in the event log. A zero-tar
+# run means NO volume protection landed — escalate once, loudly.
+if ($volTotal -gt 0 -and $tarred -eq 0) { NoteFail ("ALL {0} volume tars failed - no docker-volume backup this run" -f $volTotal) }
 
 # --- [5] WSL layer (nightly: config; weekly: broad home; monthly: full system) --------------------------
 $wslType = if ($monthly) { 'monthly' } elseif ($weekly) { 'home' } else { 'config' }
