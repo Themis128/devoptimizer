@@ -1,0 +1,32 @@
+=== Extended Win11 Cleanup ===
+C: free before: 9.38 GB
+
+=== [1] GPU shader caches ===
+  DXCache                                 : -0.0 MB
+  GLCache                                 : not found
+  NV_Cache                                : not found
+  D3DSCache                               : -0.0 MB
+
+=== [2] AI model caches ===
+  HuggingFace blobs: not found
+  Ollama models: 0.0 GB - NOT touched (delete manually via 'ollama rm')
+
+=== [3] Browser caches ===
+  Chrome                                  : -0.0 MB
+  Edge                                    : -2.2 MB
+
+=== [4] VS Code caches ===
+  VS Code (>30d, incl. workspaceStorage) : -0.0 MB
+
+=== [5] Electron app caches ===
+
+=== [6] WER archives (user) ===
+  WER reports >30d                     : -0.0 MB
+
+=== [7] DevOptimizer log rotation ===
+  Logs >30d moved to archive\          : 41 file(s), 5.2 MB
+  Archive >180d purged                  : -0.0 MB
+
+=== Summary ===
+C: free after : 9.39 GB
+Freed (files) : 7.4 MB

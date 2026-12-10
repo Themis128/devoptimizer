@@ -29,7 +29,11 @@ Write-Host ("C: free before: {0:N2} GB`n" -f ($before/1GB))
 Show-Progress -Activity "Windows 11 Safe Cleanup" -Status "Cleaning user temp..." -PercentComplete 10
 Write-VerboseStep "Cleaning user temp files (skip locked/in-use)"
 # 1. User temp files (skip files locked/in use)
-$size = (Get-ChildItem $env:TEMP -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+$sizeTemp = Get-ChildItem $env:TEMP -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum
+$size = $sizeTemp.Sum
+# Defensive: handle array return from Measure-Object.Sum in certain contexts
+if ($size -is [array]) { $size = $size[0] }
+$size = [double]($size)  # Ensure proper type for division
 Get-ChildItem $env:TEMP -Force -ErrorAction SilentlyContinue |
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host ("[1] User temp cleaned          : -{0} MB" -f (MB $size)) -ForegroundColor Green
@@ -37,7 +41,11 @@ Write-Host ("[1] User temp cleaned          : -{0} MB" -f (MB $size)) -Foregroun
 Show-Progress -Activity "Windows 11 Safe Cleanup" -Status "Cleaning Windows temp..." -PercentComplete 20
 Write-VerboseStep "Cleaning Windows temp (best effort without admin)"
 # 2. Windows temp (best effort without admin)
-$size = (Get-ChildItem 'C:\Windows\Temp' -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+$sizeWinTemp = Get-ChildItem 'C:\Windows\Temp' -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum
+$size = $sizeWinTemp.Sum
+# Defensive: handle array return from Measure-Object.Sum in certain contexts
+if ($size -is [array]) { $size = $size[0] }
+$size = [double]($size)  # Ensure proper type for division
 Get-ChildItem 'C:\Windows\Temp' -Force -ErrorAction SilentlyContinue |
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host ("[2] Windows temp (best effort) : -{0} MB (locked/admin files skipped)" -f (MB $size)) -ForegroundColor Green
@@ -67,7 +75,11 @@ $cacheTargets = @(
 )
 foreach ($t in $cacheTargets) {
     if (Test-Path $t.Path) {
-        $size = (Get-ChildItem $t.Path -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+        $sizeRaw = Get-ChildItem $t.Path -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum
+        $size = $sizeRaw.Sum
+        # Defensive: handle array return from Measure-Object.Sum in certain contexts
+        if ($size -is [array]) { $size = $size[0] }
+        $size = [double]($size)  # Ensure proper type for division
         Get-ChildItem $t.Path -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
         Write-Host ("[3b] {0,-22}: -{1} MB" -f $t.Name, (MB $size)) -ForegroundColor Green
     } else {
@@ -80,7 +92,11 @@ Write-VerboseStep "Cleaning PowerShell/IE cache crumbs and error dumps"
 # 4. PowerShell module cache crumbs + error dumps
 foreach ($dir in @("$env:LOCALAPPDATA\Microsoft\Windows\INetCache\IE", "$env:LOCALAPPDATA\CrashDumps")) {
     if (Test-Path $dir) {
-        $size = (Get-ChildItem $dir -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+        $sizeRaw = Get-ChildItem $dir -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum
+        $size = $sizeRaw.Sum
+        # Defensive: handle array return from Measure-Object.Sum in certain contexts
+        if ($size -is [array]) { $size = $size[0] }
+        $size = [double]($size)  # Ensure proper type for division
         Get-ChildItem $dir -Force -ErrorAction SilentlyContinue |
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
         Write-Host ("[4] {0,-30}: -{1} MB" -f (Split-Path $dir -Leaf), (MB $size)) -ForegroundColor Green

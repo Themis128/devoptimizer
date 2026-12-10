@@ -103,8 +103,16 @@ any recurrence (names containing `:` are invisible to Win32).
   (they'd relaunch the utility VM and re-lock the VHDXs). The disabled
   list is persisted to `logs\.quiesced-probe-tasks` and re-enabled in
   `finally` AND at the start of the next run — a reboot mid-compaction
-  used to orphan ~23 watchdogs Disabled forever (happened 00:29 reboot).
+  used to orphan ~23 watchdogs Disabled forever (happened 00:29 reboot,
+  again 2026-12-07 05:00 run — 26 tasks orphaned, restored via
+  `scripts\reenable-quiesced.ps1` + elevated-once lane).
   Elevated tasks the agent can't re-enable are covered by the state file.
+- **QuiesceGuard (2026-12-07)**: task `DevOptimizer-QuiesceGuard` (every
+  30 min, headless) runs `scripts\check-quiesce-orphans.ps1` — if the
+  quiesce file is >3h old, `Nightly-Vhdx-Compact` is not Running, and
+  listed tasks are still Disabled, it drops an auto-reenable script into
+  `elevated-once\` (consumed by WSL-Memory-Watchdog) and alerts once/day
+  on ntfy `devoptimizer-alerts`. Log: `logs\quiesce-guard.log`.
 
 - Sparse-VHD unlock chain (2026-11-19/20, verified live): WSL/DD "sparse
   auto-reclaim" does NOT cash in on this host (fstrim inside docker-desktop
@@ -434,3 +442,24 @@ as housekeeping step [4]. Dead launchers get archived to
   the elevated `WSL-Memory-Watchdog` piggyback registers it in-process on
   first pass and removes the limited `Windows-Patch-Check` duplicate —
   no UAC prompt needed (done 2026-11-14).
+
+## Docker Desktop port-proxy wedge (2026-12-07, twice in one day)
+
+- Symptom: `docker version`/`ps` fine, containers Up, but published ports
+  accept TCP then return empty replies (curl 000) — per-port, not all
+  (8083 worked while 9223/9225/6080 were dead). Inside-container curl is
+  healthy; only the com.docker.backend -> VM forward is wedged.
+- `wsl -t docker-desktop` does NOT heal it (distro auto-restarts, proxy
+  stays wedged). `restart-docker.ps1` unelevated fails (Access denied on
+  the session-0 DD process) and a second GUI instance makes it worse.
+- **Durable fix that worked**: kill ALL `com.docker.backend.exe` PIDs
+  (user-level taskkill works), then relaunch
+  `%LOCALAPPDATA%\Programs\DockerDesktop\Docker Desktop.exe` — backend
+  respawns and rebuilds every port forward (~2-3 min to full health).
+  Elevated variant used first via elevated-once lane
+  (`elevated-once/fix-docker-portproxy.ps1`, log
+  `logs/docker-portproxy-fix.log`) — it worked but the wedge RECURRED
+  ~40 min later when the backend itself restarted; the backend-kill is
+  the faster repeatable heal.
+- It recurred same-day, so expect repeats: when "some ports 000, engine
+  fine" appears, go straight to backend-kill + DD relaunch.

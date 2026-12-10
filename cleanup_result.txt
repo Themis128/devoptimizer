@@ -1,0 +1,45 @@
+cargo: exit 101: error: could not find `Cargo.toml` in `D:\DevOptimizer` or any parent directory
+
+Recycle bin: exit 1: 
+=== win11-safe-cleanup (non-admin) ===
+
+--- User Temp ---
+[1] Temp                          : -0.0 MB
+
+--- User Cache ---
+[2] Local Temp                    : -0.0 MB
+[2] INetCache                     : -0.0 MB
+
+--- Dev Package Caches ---
+[3] pip         : cleaned
+[3] npm         : skipped (not installed)
+[3] yarn        : skipped (not installed)
+[3] pnpm        : skipped (not installed)
+[3] cargo       : skipped (exit 101: error: could not find `Cargo.toml` in `D:\DevOptimizer` or any parent directory
+)
+[3] go          : skipped (not installed)
+[3] gradle      : skipped (not installed)
+[3] maven       : skipped (not installed)
+
+--- Browser Caches ---
+[4] Edge                          : -0.0 MB
+[4] Chrome                        : -0.0 MB
+[4] Firefox                       : not found
+[5] Recycle bin: skipped (exit 1: )
+
+--- Docker (safe subset) ---
+[6] Build cache : cleaned
+[6] Dangling img: cleaned
+Containers/volumes/named images: untouched
+
+=== Summary ===
+C: free after : 9.41 GB
+Freed on C:   : -41.00 MB (measured)
+Calculated freed: 0.0 MB
+
+Requires Administrator (run DevOptimizer cleanup elevated for these):
+  - DISM component store cleanup : Dism /Online /Cleanup-Image /StartComponentCleanup
+  - Windows Update download cache: Stop wuauserv, clear C:\Windows\SoftwareDistribution\Download
+  - Delivery Optimization cache  : Delete-DeliveryOptimizationCache (elevated PowerShell)
+  - System restore points / shadow copies: vssadmin delete shadows /for=c: /oldest
+Exit code: 0

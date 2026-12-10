@@ -1,0 +1,42 @@
+  ƒ+' Starting Windows 11 Safe Cleanup
+=== Windows 11 Safe Cleanup ===
+C: free before: 9.13 GB
+
+  ƒ+' Cleaning user temp files (skip locked/in-use)
+[1] User temp cleaned          : -8.1 MB
+  ƒ+' Cleaning Windows temp (best effort without admin)
+[2] Windows temp (best effort) : -0 MB (locked/admin files skipped)
+  ƒ+' Cleaning dev package-manager caches (npm, pip, pnpm, yarn)
+[3] npm cache              : cleaned
+[3] pip cache              : cleaned
+[3] pnpm store             : cleaned
+[3] yarn cache             : skipped (The term 'yarn' is not recognized as the name of a cmdlet, function, script file, or operable program. Check the spelling of the name, or if a path was included, verify that the path is correct and try again.)
+  ƒ+' Cleaning language package file caches (NuGet, pip, npm)
+[3b] NuGet v3-cache        : -0 MB
+[3b] NuGet packages        : -0 MB
+[3b] pip cache dir         : -0 MB
+[3b] pip cache alt         : not found
+[3b] npm cache dir         : -0 MB
+  ƒ+' Cleaning PowerShell/IE cache crumbs and error dumps
+[4] CrashDumps                    : -0 MB
+  ƒ+' Emptying Recycle Bin
+[5] Recycle bin: skipped (The system cannot find the path specified)
+  ƒ+' Cleaning Docker build cache and dangling images (safe subset)
+
+--- Docker (safe subset) ---
+Before: Images 82.26GB; Containers 1.665GB; Local Volumes 17.76GB; Build Cache 5.875GB
+[6] Build cache : Total:	0B
+[6] Dangling img: Total reclaimed space: 0B
+Containers/volumes/named images: untouched
+  ƒ+' Computing cleanup summary
+
+=== Summary ===
+C: free after : 9.25 GB
+Freed on C:   : 124.80 MB
+  ƒ+' Safe cleanup complete
+
+Requires Administrator (run DevOptimizer cleanup elevated for these):
+  - DISM component store cleanup : Dism /Online /Cleanup-Image /StartComponentCleanup
+  - Windows Update download cache: Stop wuauserv, clear C:\Windows\SoftwareDistribution\Download
+  - Delivery Optimization cache  : Delete-DeliveryOptimizationCache (elevated PowerShell)
+  - System restore points / shadow copies: vssadmin delete shadows /for=c: /oldest

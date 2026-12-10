@@ -1,0 +1,1 @@
+schtasks.exe /Query /TN "\DevOptimizer\DeepClean-Elevated" /XML

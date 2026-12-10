@@ -67,23 +67,6 @@ if (Test-Path $dockerBackend) {
     }
 }
 
-# 0b. Pagefile ceiling repair (2026-12-04) — commit-limit exhaustion at 93%
-# caused Docker Desktop ERROR_NO_SYSTEM_RESOURCES crashes. WMI rejects direct
-# resize ("Value out of range"), so write the registry lane directly.
-# Ceiling becomes 16-48GB (~78GB commit limit). Idempotent; applies on reboot.
-try {
-  $mmKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management'
-  $cur = (Get-ItemProperty -Path $mmKey -Name PagingFiles -ErrorAction Stop).PagingFiles
-  if ($cur -notmatch '16384 49152') {
-    Set-ItemProperty -Path $mmKey -Name PagingFiles -Value @('C:\pagefile.sys 16384 49152') -ErrorAction Stop
-    Write-Host "[0b] Pagefile ceiling raised to 16-48GB via registry (applies on reboot)" -ForegroundColor Green
-  } else {
-    Write-Host "[0b] Pagefile ceiling already correct" -ForegroundColor DarkGray
-  }
-} catch {
-  Write-Host "[0b] Pagefile repair failed: $($_.Exception.Message)" -ForegroundColor Yellow
-}
-
 # 1. DISM Component Store Cleanup
 Write-Host "--- [1] DISM Component Store Cleanup ---" -ForegroundColor Cyan
 Write-Host "Running: Dism /Online /Cleanup-Image /StartComponentCleanup"
@@ -105,7 +88,10 @@ $wuPath = "C:\Windows\SoftwareDistribution\Download"
 if (Test-Path $wuPath) {
     $wuItems = Get-ChildItem $wuPath -Recurse -Force -ErrorAction SilentlyContinue | Where-Object { !$_.PSIsContainer }
     if ($wuItems) {
-        $size = ($wuItems | Measure-Object Length -Sum).Sum
+        $sizeRaw = ($wuItems | Measure-Object Length -Sum).Sum
+        $size = $sizeRaw
+        if ($size -is [array]) { $size = $size[0] }
+        $size = [double]($size)
     } else {
         $size = 0
     }
@@ -121,7 +107,10 @@ if (Test-Path $wuPath) {
     if (Test-Path $wuPath) {
         $wuItemsAfter = Get-ChildItem $wuPath -Recurse -Force -ErrorAction SilentlyContinue | Where-Object { !$_.PSIsContainer }
         if ($wuItemsAfter) {
-            $newSize = ($wuItemsAfter | Measure-Object Length -Sum).Sum
+            $newSizeRaw = ($wuItemsAfter | Measure-Object Length -Sum).Sum
+            $newSize = $newSizeRaw
+            if ($newSize -is [array]) { $newSize = $newSize[0] }
+            $newSize = [double]($newSize)
         } else {
             $newSize = 0
         }
@@ -140,7 +129,10 @@ try {
     if (Test-Path $doCachePath) {
         $doItems = Get-ChildItem $doCachePath -Recurse -Force -ErrorAction SilentlyContinue | Where-Object { !$_.PSIsContainer }
         if ($doItems) {
-            $size = ($doItems | Measure-Object Length -Sum).Sum
+            $sizeRaw = ($doItems | Measure-Object Length -Sum).Sum
+            $size = $sizeRaw
+            if ($size -is [array]) { $size = $size[0] }
+            $size = [double]($size)
         } else {
             $size = 0
         }
@@ -181,7 +173,10 @@ $winOld = "C:\Windows.old"
 if (Test-Path $winOld) {
     $winOldItems = Get-ChildItem $winOld -Recurse -Force -ErrorAction SilentlyContinue | Where-Object { !$_.PSIsContainer }
     if ($winOldItems) {
-        $size = ($winOldItems | Measure-Object Length -Sum).Sum
+        $sizeRaw = ($winOldItems | Measure-Object Length -Sum).Sum
+        $size = $sizeRaw
+        if ($size -is [array]) { $size = $size[0] }
+        $size = [double]($size)
     } else {
         $size = 0
     }
@@ -284,7 +279,46 @@ Write-Host "`n=== Summary ===" -ForegroundColor Magenta
 Write-Host ("C: free before: {0:N2} GB" -f ($before/1GB))
 Write-Host ("C: free after  : {0:N2} GB" -f ($after/1GB))
 Write-Host ("Freed on C:   : {0:N2} GB" -f (($after - $before)/1GB))
-Write-Host "`nDone. A reboot is recommended after DISM operations." -ForegroundColor Yellow
+
+# ── permanent fix (added 2026-12-06, idempotent): PagefileOnOsVolume was stuck at 1,
+# forcing Windows to ignore the configured D:\pagefile.sys at every boot and fall back to C:.
+# Flip to 0 lets the registered D: pagefile (32-49GB) materialize at next boot.
+# NOT a PagingFiles rewrite — single-value flip on a different key, safe to repeat.
+try {
+  $mmKey = "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management"
+  $cur = (Get-ItemProperty $mmKey -Name PagefileOnOsVolume -ErrorAction SilentlyContinue).PagefileOnOsVolume
+  if ($cur -ne 0) {
+    Set-ItemProperty $mmKey -Name PagefileOnOsVolume -Value 0 -ErrorAction Stop
+    Write-Host "PagefileOnOsVolume flipped to 0 - D: pagefile will materialize at next boot" -ForegroundColor Green
+  }
+} catch { Write-Host "PagefileOnOsVolume flip failed: $_" -ForegroundColor Yellow }
+
+
+
+# --- Defender exclusions for VM/docker trees (added 2026-12-06, idempotent) ---
+try {
+  $excl = @(
+    'C:\WSL',
+    'C:\Users\tbaltzakis\AppData\Local\Docker',
+    'C:\Users\tbaltzakis\.docker\models'
+  )
+  $cur = (Get-MpPreference).ExclusionPath
+  foreach ($x in $excl) {
+    if ($cur -notcontains $x) {
+      Add-MpPreference -ExclusionPath $x -ErrorAction Stop
+      Write-Host "Defender exclusion added: $x" -ForegroundColor Green
+    }
+  }
+} catch { Write-Host "defender exclusions: $_" -ForegroundColor Yellow }
+
+# --- Stray-file sweep (added 2026-12-06, idempotent) ---
+try {
+  if (Test-Path 'C:\PhysicalDrive1') {
+    New-Item -ItemType Directory -Path 'D:\quarantine' -Force | Out-Null
+    Move-Item 'C:\PhysicalDrive1' 'D:\quarantine\PhysicalDrive1' -Force -ErrorAction Stop
+    Write-Host "C:\PhysicalDrive1 quarantined (+1.1GB)" -ForegroundColor Green
+  }
+} catch { Write-Host "stray-file sweep: $_" -ForegroundColor Yellow }
 
 try { Stop-Transcript | Out-Null } catch {}
 exit 0
