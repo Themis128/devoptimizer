@@ -67,6 +67,59 @@
     "@nuxt/devtools-kit@1.7.0": {
       "@nuxt/schema": "^4.6.4"
     },
-    "tar": "^8.0.2"
+    "tar": "^8.0.2",
+    "@tailwindcss/typography": {
+      "postcss-selector-parser": "^6.1.6"
+    },
+    "editorconfig": {
+      "minimatch": ">=11.0.10"
+    },
+    "readdir-glob": {
+      "minimatch": ">=11.0.10"
+    },
+    "workbox-build": {
+      "minimatch": ">=11.0.10",
+      "glob": ">=14.0.6"
+    },
+    "eslint-plugin-import-x": {
+      "minimatch": ">=11.0.10"
+    },
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": ">=11.0.10"
+    },
+    "js-beautify": {
+      "glob": ">=14.0.6"
+    },
+    "sucrase": {
+      "glob": ">=14.0.6"
+    },
+    "replace-in-file": {
+      "glob": ">=14.0.6"
+    },
+    "eslint": {
+      "minimatch": "^3.1.4"
+    },
+    "@eslint/config-array": {
+      "minimatch": "^3.1.4"
+    },
+    "@eslint/eslintrc": {
+      "minimatch": "^3.1.4"
+    },
+    "@nuxt/content": {
+      "minimatch": ">=11.0.10",
+      "zod": "^4.6.7"
+    },
+    "@vercel/nft": {
+      "minimatch": ">=11.0.10"
+    },
+    "engine.io-client": {
+      "ws": "^8.23.1"
+    },
+    "@eslint/config-inspector": {
+      "esbuild": "^0.28.2"
+    },
+    "filelist": {
+      "minimatch": ">=11.0.10"
+    }
   }
 }
