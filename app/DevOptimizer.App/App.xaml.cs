@@ -212,7 +212,10 @@ public partial class App : Application
             else
             {
                 Log(repoRoot, $"deeplink: command '{args.Command}' (run now)");
-                runner.Start(definition, new Dictionary<string, object?>(), elevated: false, dryRun: false);
+                // Honor the registry contract in headless runs too. Hard-coding
+                // elevated:false made requiresAdmin cleanup commands execute
+                // unelevated, producing permission-error noise (e.g. DISM 740).
+                runner.Start(definition, new Dictionary<string, object?>(), elevated: definition.RequiresAdmin, dryRun: false);
                 Log(repoRoot, "checkpoint: run-now spawned");
             }
         }

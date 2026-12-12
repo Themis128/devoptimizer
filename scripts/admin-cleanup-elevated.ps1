@@ -17,6 +17,7 @@ param(
 )
 
 # Windows 11 Admin Cleanup - Run Elevated
+# REQUIRES: admin
 $ErrorActionPreference = 'Continue'
 
 # One-shot elevated lanes: flag files in C:\tmp trigger a single action then
@@ -41,6 +42,18 @@ function Test-Admin {
     return $currentUser.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+# Non-elevated invocations are not failures: automation sometimes reaches this
+# script through the non-elevated app runner. Skip before any admin-only work
+# (DISM/vssadmin/Optimize-VHD/registry/service writes) instead of emitting
+# permission-error alerts. The canonical unattended lane is the elevated
+# \DevOptimizer\DeepClean-Elevated scheduled task.
+if (-not (Test-Admin)) {
+    Write-Host "=== Windows 11 Admin Cleanup ===" -ForegroundColor Magenta
+    Write-Host "Not elevated - skipping admin cleanup sections; no changes made." -ForegroundColor Yellow
+    Write-Host "Run via \\DevOptimizer\\DeepClean-Elevated or an elevated shell." -ForegroundColor DarkGray
+    try { Stop-Transcript | Out-Null } catch {}
+    exit 0
+}
 
 $before = (Get-PSDrive C).Free
 Write-Host "=== Windows 11 Admin Cleanup ===" -ForegroundColor Magenta
