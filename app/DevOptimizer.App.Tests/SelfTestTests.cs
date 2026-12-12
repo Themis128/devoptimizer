@@ -149,10 +149,10 @@ public class SelfTestTests
     }
 
     // ------------------------------------------------------------------
-    // Source-level regression: the selftest verdict must reach the exit code.
-    // window.Close() under OnLastWindowClose starts app shutdown with the default
-    // exit code, so the selftest host must switch to OnExplicitShutdown before the
-    // window is shown and terminate via Shutdown(exitCode).
+    // Source-level regression: the selftest verdict must reach the exit code and the
+    // probe must stay truly headless. Showing the shell enters the WPF render/message
+    // pipeline; InitializeComponent already builds the logical structure needed by the
+    // detail-panel check, so the selftest must not depend on a non-interactive window show.
     // ------------------------------------------------------------------
 
     [Fact]
@@ -166,10 +166,27 @@ public class SelfTestTests
 
         var selfTestStart = source.IndexOf("private async void StartSelfTest", StringComparison.Ordinal);
         Assert.True(selfTestStart >= 0, "StartSelfTest not found");
-        var modeIndex = source.IndexOf("ShutdownMode = ShutdownMode.OnExplicitShutdown;", selfTestStart, StringComparison.Ordinal);
-        var showIndex = source.IndexOf("window.Show();", selfTestStart, StringComparison.Ordinal);
-        Assert.True(modeIndex >= selfTestStart, "selftest host must set ShutdownMode.OnExplicitShutdown");
-        Assert.True(showIndex > modeIndex, "ShutdownMode.OnExplicitShutdown must be set before the window is shown");
+        var runNowStart = source.IndexOf("private void StartRunNow", selfTestStart, StringComparison.Ordinal);
+        Assert.True(runNowStart > selfTestStart, "StartRunNow not found after StartSelfTest");
+        var selfTestBody = source[selfTestStart..runNowStart];
+
+        Assert.Contains("ShutdownMode = ShutdownMode.OnExplicitShutdown;", selfTestBody);
+        Assert.DoesNotContain("window.Show();", selfTestBody);
+        Assert.Contains("WaitAsync(SelfTestLoadTimeout)", selfTestBody);
+        Assert.Contains("WaitAsync(SelfTestChecksTimeout)", selfTestBody);
+        Assert.Contains("SELFTEST TIMEOUT", selfTestBody);
+    }
+
+    [Fact]
+    public void AppSource_BuildHost_DoesNotProbeCallerWorkingDirectory()
+    {
+        var repoRoot = App.FindRepoRoot(AppContext.BaseDirectory);
+        Assert.False(string.IsNullOrEmpty(repoRoot), $"repo root not found walking up from {AppContext.BaseDirectory}");
+
+        var source = File.ReadAllText(Path.Combine(repoRoot!, "app", "DevOptimizer.App", "App.xaml.cs"));
+        Assert.DoesNotContain("Host.CreateDefaultBuilder(", source);
+        Assert.Contains("new HostBuilder()", source);
+        Assert.Contains("UseContentRoot(AppContext.BaseDirectory)", source);
     }
 
     // ------------------------------------------------------------------

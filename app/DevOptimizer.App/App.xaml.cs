@@ -112,7 +112,13 @@ public partial class App : Application
 
     private IHost BuildHost(AppArgs args)
     {
-        return Host.CreateDefaultBuilder()
+        // Host.CreateDefaultBuilder probes the caller's current directory while building
+        // configuration. WSL interop launches can carry a UNC/9p working directory, where
+        // that probe may wedge before any selftest checkpoint. This shell uses DI only —
+        // no appsettings/content-root configuration — so a bare HostBuilder is the correct
+        // deterministic host for both interactive and headless launches.
+        return new HostBuilder()
+            .UseContentRoot(AppContext.BaseDirectory)
             .ConfigureServices(services =>
             {
                 services.AddSingleton(args);
@@ -126,11 +132,17 @@ public partial class App : Application
             .Build();
     }
 
+    private static readonly TimeSpan SelfTestLoadTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan SelfTestChecksTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan SelfTestHardTimeout = TimeSpan.FromSeconds(30);
+
     /// <summary>
-    /// Headless selftest: no interactive window — the shell is instantiated with
-    /// ShowActivated=false/ShowInTaskbar=false, the registry-driven checks run against the
-    /// loaded view model and visual structure, then selftest: lines and the final
-    /// SELFTEST PASS/FAIL verdict are appended and the process exits 0/1.
+    /// Headless selftest: the shell is constructed but never shown. Showing it enters the
+    /// WPF render/message pipeline, which is not safe as an unbounded non-interactive probe;
+    /// InitializeComponent already builds the logical structure the detail-panel check needs.
+    /// The view model is loaded explicitly, each phase has a timeout, and a dispatcher-independent
+    /// watchdog terminates the process if a synchronous UI construction or dispatcher wedge still
+    /// prevents the verdict from being written.
     /// </summary>
     private async void StartSelfTest(AppArgs args)
     {
@@ -142,25 +154,42 @@ public partial class App : Application
             return;
         }
 
+        var selftestFinished = 0;
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(SelfTestHardTimeout).ConfigureAwait(false);
+            if (Volatile.Read(ref selftestFinished) == 0)
+            {
+                LogService.Append(repoRoot, $"SELFTEST TIMEOUT: hard deadline {SelfTestHardTimeout.TotalSeconds:0}s exceeded");
+                LogService.Append(repoRoot, "SELFTEST FAIL");
+                Environment.Exit(1);
+            }
+        });
+
         try
         {
             Log(repoRoot, "checkpoint: selftest entered");
             _host = BuildHost(args);
+            Log(repoRoot, "checkpoint: selftest host built");
             var window = _host.Services.GetRequiredService<MainWindow>();
-            // OnExplicitShutdown: window.Close() below must not end the process via
-            // OnLastWindowClose with the default exit code — only Shutdown(exitCode)
-            // terminates the selftest, so the verdict reaches the process exit code.
+            // OnExplicitShutdown: only Shutdown(exitCode) terminates the selftest, so the
+            // verdict reaches the process exit code. The window is deliberately not shown.
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
-            // Off-screen placement: the selftest window is never visible or interactive.
-            window.WindowStartupLocation = WindowStartupLocation.Manual;
-            window.Left = -10000;
-            window.Top = -10000;
-            window.ShowActivated = false;
-            window.ShowInTaskbar = false;
-            window.Show();
+            Log(repoRoot, "checkpoint: selftest shell constructed");
 
             int exitCode;
-            if (!await WaitForViewModelLoadedAsync(window.ViewModel))
+            var loaded = false;
+            try
+            {
+                await window.ViewModel.LoadAsync().WaitAsync(SelfTestLoadTimeout);
+                loaded = window.ViewModel.Categories.Count > 0;
+            }
+            catch (TimeoutException)
+            {
+                Log(repoRoot, $"selftest: registry load timed out after {SelfTestLoadTimeout.TotalSeconds:0}s");
+            }
+
+            if (!loaded)
             {
                 Log(repoRoot, "selftest: registry load failed");
                 Log(repoRoot, "SELFTEST FAIL");
@@ -168,19 +197,20 @@ public partial class App : Application
             }
             else
             {
-                var checks = await window.RunSelfTestChecksAsync(repoRoot);
+                var checks = await window.RunSelfTestChecksAsync(repoRoot).WaitAsync(SelfTestChecksTimeout);
                 var passed = SelfTestRunner.LogResults(repoRoot, checks);
                 Log(repoRoot, "checkpoint: selftest finished");
                 exitCode = passed ? 0 : 1;
             }
 
-            window.Close();
+            Interlocked.Exchange(ref selftestFinished, 1);
             Shutdown(exitCode);
         }
         catch (Exception ex)
         {
             Log(repoRoot, $"SELFTEST EXCEPTION: {ex.Message}");
             Log(repoRoot, "SELFTEST FAIL");
+            Interlocked.Exchange(ref selftestFinished, 1);
             Shutdown(1);
         }
     }
